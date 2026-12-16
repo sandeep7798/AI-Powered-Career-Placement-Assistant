@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+career_data.db
+*.db
+.env
