@@ -3,3 +3,4 @@ __pycache__/
 career_data.db
 *.db
 .env
+.streamlit/secrets.toml
