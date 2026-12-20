@@ -1,4 +1,3 @@
-
 import streamlit as st
 import pandas as pd
 
@@ -43,7 +42,7 @@ if interview_results:
         "Email",
         "Job Role",
         "Interview Category",
-        "Total Score",
+        "Total Score (/125)",
         "Date"
     ]
 
@@ -54,7 +53,8 @@ if interview_results:
 
     st.dataframe(
         interview_df,
-        use_container_width=True
+        use_container_width=True,
+        hide_index=True
     )
 
 else:

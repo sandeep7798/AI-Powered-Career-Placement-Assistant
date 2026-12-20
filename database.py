@@ -1,3 +1,4 @@
+
 import sqlite3
 import hashlib
 import secrets
@@ -238,13 +239,8 @@ def get_student_by_id(student_id):
     try:
         cursor.execute("""
             SELECT
-                id,
-                name,
-                email,
-                college,
-                qualification,
-                skills,
-                cgpa
+                id, name, email, college,
+                qualification, skills, cgpa
             FROM students
             WHERE id = ?
         """, (student_id,))
@@ -391,9 +387,7 @@ def get_all_student_results():
             ORDER BY s.id
         """)
 
-        return [
-            dict(row) for row in cursor.fetchall()
-        ]
+        return [dict(row) for row in cursor.fetchall()]
 
     finally:
         conn.close()
@@ -430,9 +424,7 @@ def save_student_result(
         ):
             raise ValueError("Scores must be between 0 and 100.")
 
-    overall_score = (
-        sum(submitted_scores) / len(submitted_scores)
-    )
+    overall_score = sum(submitted_scores) / len(submitted_scores)
 
     conn = get_connection()
     cursor = conn.cursor()
@@ -463,19 +455,8 @@ def save_student_result(
         conn.close()
 
 
-# INITIALIZE DATABASE
-create_table()
-create_results_table()
-create_resume_analysis_table()
-
-print("Database and all tables created successfully!")
-
-# ==========================================
-# INTERVIEW RESULTS TABLE
-# ==========================================
-
+# CREATE INTERVIEW RESULTS TABLE
 def create_interview_results_table():
-
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -502,10 +483,7 @@ def create_interview_results_table():
         conn.close()
 
 
-# ==========================================
 # SAVE INTERVIEW RESULTS
-# ==========================================
-
 def save_interview_result(
     student_id,
     job_role,
@@ -516,7 +494,6 @@ def save_interview_result(
     feedback,
     total_score
 ):
-
     conn = get_connection()
     cursor = conn.cursor()
 
@@ -545,22 +522,16 @@ def save_interview_result(
         ))
 
         conn.commit()
-
         return cursor.lastrowid
 
     finally:
         conn.close()
 
 
-# ==========================================
 # GET STUDENT INTERVIEW HISTORY
-# ==========================================
-
 def get_student_interview_results(student_id):
-
     conn = get_connection()
     conn.row_factory = sqlite3.Row
-
     cursor = conn.cursor()
 
     try:
@@ -574,21 +545,17 @@ def get_student_interview_results(student_id):
         results = []
 
         for row in cursor.fetchall():
-
             data = dict(row)
 
             data["questions"] = json.loads(
                 data["questions"] or "[]"
             )
-
             data["answers"] = json.loads(
                 data["answers"] or "[]"
             )
-
             data["individual_scores"] = json.loads(
                 data["individual_scores"] or "[]"
             )
-
             data["feedback"] = json.loads(
                 data["feedback"] or "[]"
             )
@@ -601,15 +568,10 @@ def get_student_interview_results(student_id):
         conn.close()
 
 
-# ==========================================
 # GET ALL INTERVIEW RESULTS FOR ADMIN
-# ==========================================
-
 def get_all_interview_results():
-
     conn = get_connection()
     conn.row_factory = sqlite3.Row
-
     cursor = conn.cursor()
 
     try:
@@ -629,18 +591,110 @@ def get_all_interview_results():
             ORDER BY ir.created_at DESC
         """)
 
-        return [
-            dict(row) for row in cursor.fetchall()
-        ]
+        return [dict(row) for row in cursor.fetchall()]
 
     finally:
         conn.close()
 
 
 # ==========================================
-# INITIALIZE INTERVIEW TABLE
+# QUESTION HISTORY TABLE
 # ==========================================
 
-create_interview_results_table()
+def create_question_history_table():
+    conn = get_connection()
+    cursor = conn.cursor()
 
-print("Interview results table created successfully!")
+    try:
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS used_interview_questions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                student_id INTEGER NOT NULL,
+                job_role TEXT NOT NULL,
+                category TEXT NOT NULL,
+                question_id TEXT NOT NULL,
+                used_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+                UNIQUE (
+                    student_id,
+                    job_role,
+                    category,
+                    question_id
+                ),
+
+                FOREIGN KEY (student_id)
+                    REFERENCES students(id)
+            )
+        """)
+
+        conn.commit()
+
+    finally:
+        conn.close()
+
+
+# GET QUESTIONS ALREADY USED BY THIS STUDENT
+def get_used_interview_question_ids(
+    student_id,
+    job_role,
+    category
+):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("""
+            SELECT question_id
+            FROM used_interview_questions
+            WHERE student_id = ?
+            AND job_role = ?
+            AND category = ?
+        """, (student_id, job_role, category))
+
+        return {row[0] for row in cursor.fetchall()}
+
+    finally:
+        conn.close()
+
+
+# SAVE QUESTIONS AS USED
+def save_used_interview_questions(
+    student_id,
+    job_role,
+    category,
+    question_ids
+):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        for question_id in question_ids:
+            cursor.execute("""
+                INSERT OR IGNORE INTO used_interview_questions (
+                    student_id,
+                    job_role,
+                    category,
+                    question_id
+                )
+                VALUES (?, ?, ?, ?)
+            """, (
+                student_id,
+                job_role,
+                category,
+                str(question_id)
+            ))
+
+        conn.commit()
+
+    finally:
+        conn.close()
+
+
+# INITIALIZE DATABASE TABLES
+create_table()
+create_results_table()
+create_resume_analysis_table()
+create_interview_results_table()
+create_question_history_table()
+
+print("Database and all tables created successfully!")
