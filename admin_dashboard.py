@@ -1,39 +1,44 @@
 
 import streamlit as st
-import sqlite3
 import pandas as pd
 
-# --------------------------------
+from database import (
+    get_all_students,
+    get_latest_student_results
+)
+
+
+# ==========================================
 # PAGE CONFIGURATION
-# --------------------------------
+# ==========================================
 
 try:
-    st.set_page_config(page_title="Admin Dashboard", page_icon="📊", layout="wide")
+    st.set_page_config(
+        page_title="Admin Dashboard",
+        page_icon="📊",
+        layout="wide"
+    )
 except st.errors.StreamlitAPIException:
-    # When opened through the main app, its page config is already set.
     pass
 
-DB_NAME = "career_data.db"
+
+# ==========================================
+# ADMIN CREDENTIALS
+# ==========================================
 
 def get_admin_credentials():
-    """Read admin credentials from Streamlit secrets."""
     try:
-        return st.secrets["admin"]["username"], st.secrets["admin"]["password"]
+        return (
+            st.secrets["admin"]["username"],
+            st.secrets["admin"]["password"]
+        )
     except (KeyError, FileNotFoundError):
         return None, None
 
 
-# --------------------------------
-# DATABASE CONNECTION
-# --------------------------------
-
-def get_connection():
-    return sqlite3.connect(DB_NAME)
-
-
-# --------------------------------
+# ==========================================
 # ADMIN LOGIN
-# --------------------------------
+# ==========================================
 
 if "admin_logged_in" not in st.session_state:
     st.session_state.admin_logged_in = False
@@ -46,12 +51,14 @@ if not st.session_state.admin_logged_in:
     st.subheader("Admin Login")
 
     username = st.text_input("Admin Username")
+
     password = st.text_input(
         "Admin Password",
         type="password"
     )
 
     if st.button("Login"):
+
         admin_username, admin_password = get_admin_credentials()
 
         if (
@@ -63,18 +70,21 @@ if not st.session_state.admin_logged_in:
             st.session_state.admin_logged_in = True
             st.rerun()
 
+        elif not admin_username or not admin_password:
+            st.error(
+                "Admin login is not configured. "
+                "Check Streamlit secrets."
+            )
+
         else:
-            if not admin_username or not admin_password:
-                st.error("Admin login is not configured. Add credentials to Streamlit secrets.")
-            else:
-                st.error("Invalid username or password.")
+            st.error("Invalid username or password.")
 
     st.stop()
 
 
-# --------------------------------
+# ==========================================
 # ADMIN DASHBOARD
-# --------------------------------
+# ==========================================
 
 st.success("Admin Login Successful!")
 
@@ -83,65 +93,34 @@ if st.button("Logout"):
     st.rerun()
 
 
-# --------------------------------
-# GET STUDENT DETAILS
-# --------------------------------
+# ==========================================
+# FETCH DATABASE RECORDS
+# ==========================================
 
-conn = get_connection()
+try:
+    students = pd.DataFrame(get_all_students())
 
-students = pd.read_sql_query(
-    """
-    SELECT
-        id,
-        name,
-        email,
-        college,
-        qualification,
-        skills,
-        cgpa,
-        resume_name,
-        resume_data
-    FROM students
-    ORDER BY id DESC
-    """,
-    conn
-)
+    results = pd.DataFrame(get_latest_student_results())
+
+except Exception as error:
+    st.error("Unable to load dashboard data.")
+    st.exception(error)
+    st.stop()
 
 
-# --------------------------------
-# GET LATEST STUDENT RESULTS
-# --------------------------------
+# ==========================================
+# STUDENT STATISTICS
+# ==========================================
 
-results = pd.read_sql_query(
-    """
-    SELECT
-        r.student_id,
-        r.resume_score,
-        r.hr_score,
-        r.mock_score,
-        r.final_test_score,
-        r.overall_score
-    FROM student_results r
-    INNER JOIN (
-        SELECT student_id, MAX(id) AS latest_id
-        FROM student_results
-        GROUP BY student_id
-    ) latest
-    ON r.id = latest.latest_id
-    """,
-    conn
-)
-
-conn.close()
-
-
-# --------------------------------
-# TOTAL STUDENTS
-# --------------------------------
+st.subheader("Student Statistics")
 
 total_students = len(students)
 
-st.subheader("Student Statistics")
+students_with_results = (
+    results["student_id"].nunique()
+    if not results.empty and "student_id" in results.columns
+    else 0
+)
 
 col1, col2 = st.columns(2)
 
@@ -154,24 +133,23 @@ with col1:
 with col2:
     st.metric(
         "Students With Results",
-        results["student_id"].nunique()
-        if not results.empty else 0
+        students_with_results
     )
-
 
 st.divider()
 
 
-# --------------------------------
-# STUDENT DETAILS
-# --------------------------------
+# ==========================================
+# REGISTERED STUDENTS
+# ==========================================
 
 st.subheader("👨‍🎓 Registered Students")
 
 if not students.empty:
 
     display_data = students.drop(
-        columns=["resume_data"]
+        columns=["resume_data"],
+        errors="ignore"
     )
 
     st.dataframe(
@@ -182,13 +160,12 @@ if not students.empty:
 else:
     st.info("No student records found.")
 
-
 st.divider()
 
 
-# --------------------------------
+# ==========================================
 # RESUME DOWNLOAD
-# --------------------------------
+# ==========================================
 
 st.subheader("📄 Download Student Resumes")
 
@@ -196,13 +173,10 @@ if not students.empty:
 
     for _, student in students.iterrows():
 
-        resume_data = student["resume_data"]
-        resume_name = student["resume_name"]
+        resume_data = student.get("resume_data")
+        resume_name = student.get("resume_name")
 
-        if (
-            resume_data is not None
-            and resume_name
-        ):
+        if resume_data is not None and resume_name:
 
             st.download_button(
                 label=f"Download {student['name']}'s Resume",
@@ -212,22 +186,20 @@ if not students.empty:
                 key=f"resume_{student['id']}"
             )
 
-        else:
-            st.info(
-                f"No resume available for {student['name']}"
-            )
+else:
+    st.info("No student records available.")
 
 
 st.divider()
 
 
-# --------------------------------
+# ==========================================
 # STUDENT PERFORMANCE
-# --------------------------------
+# ==========================================
 
 st.subheader("📈 Student Performance Tracking")
 
-if not results.empty:
+if not results.empty and not students.empty:
 
     performance = results.merge(
         students[["id", "name", "email"]],
@@ -272,6 +244,4 @@ else:
 
 st.divider()
 
-st.caption(
-    "AI-Powered Career & Placement Assistant"
-)
+st.caption("AI-Powered Career & Placement Assistant")
