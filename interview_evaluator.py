@@ -2,10 +2,13 @@
 import re
 import json
 import requests
+import streamlit as st
 
 
 # ==========================================================
-# AI INTERVIEW EVALUATOR - OLLAMA QWEN3
+# AI INTERVIEW EVALUATOR - DUAL MODE
+# LOCAL: OLLAMA QWEN3 4B
+# CLOUD: RULE-BASED EVALUATION
 # ==========================================================
 
 OLLAMA_URL = "http://localhost:11434/api/chat"
@@ -16,10 +19,37 @@ REQUEST_TIMEOUT = 180
 
 
 # ==========================================================
-# 1. TEXT CLEANING
+# 1. EVALUATION MODE
+# ==========================================================
+
+def get_evaluation_mode():
+
+    try:
+        evaluation_settings = st.secrets.get(
+            "evaluation", {}
+        )
+
+        mode = evaluation_settings.get(
+            "mode", "ollama"
+        )
+
+        mode = str(mode).lower().strip()
+
+        if mode in ["ollama", "basic"]:
+            return mode
+
+    except Exception:
+        pass
+
+    return "ollama"
+
+
+# ==========================================================
+# 2. TEXT CLEANING
 # ==========================================================
 
 def clean_text(value):
+
     if value is None:
         return ""
 
@@ -30,7 +60,7 @@ def clean_text(value):
 
 
 # ==========================================================
-# 2. MEANINGLESS ANSWER DETECTION
+# 3. MEANINGLESS ANSWER DETECTION
 # ==========================================================
 
 def is_meaningless_answer(answer):
@@ -47,9 +77,7 @@ def is_meaningless_answer(answer):
 
     if len(words) >= 4:
 
-        unique_words = set(words)
-
-        if len(unique_words) <= 2:
+        if len(set(words)) <= 2:
             return True
 
     if len(words) >= 5:
@@ -66,7 +94,181 @@ def is_meaningless_answer(answer):
 
 
 # ==========================================================
-# 3. AI EVALUATION PROMPT
+# 4. BASIC CLOUD EVALUATION
+# ==========================================================
+
+def evaluate_basic_answer(
+    question,
+    answer,
+    category="Technical",
+    job_role=None
+):
+
+    question = clean_text(question).lower()
+    answer = clean_text(answer)
+
+    words = re.findall(
+        r"[a-zA-Z0-9]+",
+        answer.lower()
+    )
+
+    word_count = len(words)
+
+    if is_meaningless_answer(answer):
+
+        return {
+            "score": 0,
+            "answer_status": "irrelevant",
+            "feedback": (
+                "Your answer is empty, too short, "
+                "or contains repeated meaningless words."
+            ),
+            "strengths": "",
+            "improvements": (
+                "Provide a meaningful answer related "
+                "to the interview question."
+            )
+        }
+
+    score = 5
+
+    # Answer length
+    if word_count >= 10:
+        score += 3
+
+    if word_count >= 20:
+        score += 2
+
+    if word_count >= 35:
+        score += 1
+
+    # Sentence structure
+    sentences = re.split(
+        r"[.!?]+",
+        answer
+    )
+
+    meaningful_sentences = [
+        sentence.strip()
+        for sentence in sentences
+        if len(sentence.strip()) > 5
+    ]
+
+    if len(meaningful_sentences) >= 2:
+        score += 2
+
+    # Explanation indicators
+    explanation_words = [
+        "because",
+        "example",
+        "such as",
+        "used for",
+        "which",
+        "therefore",
+        "also",
+        "first",
+        "second"
+    ]
+
+    lower_answer = answer.lower()
+
+    if any(
+        phrase in lower_answer
+        for phrase in explanation_words
+    ):
+        score += 2
+
+    # Question keyword relevance
+    stopwords = {
+        "what", "is", "are", "the", "a", "an",
+        "of", "in", "on", "for", "to", "and",
+        "or", "how", "why", "does", "do",
+        "difference", "between", "explain",
+        "describe", "your", "with", "can"
+    }
+
+    question_words = {
+        word
+        for word in re.findall(
+            r"[a-zA-Z0-9]+",
+            question
+        )
+        if word not in stopwords and len(word) > 2
+    }
+
+    answer_words = set(words)
+
+    matched_words = question_words.intersection(
+        answer_words
+    )
+
+    if question_words:
+
+        relevance = (
+            len(matched_words) / len(question_words)
+        )
+
+        if relevance >= 0.5:
+            score += 5
+
+        elif relevance > 0:
+            score += 3
+
+    # HR response indicators
+    if category.lower() == "hr":
+
+        hr_indicators = [
+            "i am",
+            "i have",
+            "i worked",
+            "my experience",
+            "my strength",
+            "my goal",
+            "i learned",
+            "i want",
+            "i believe"
+        ]
+
+        if any(
+            phrase in lower_answer
+            for phrase in hr_indicators
+        ):
+            score += 2
+
+    score = min(score, 17)
+
+    # Basic mode cannot verify factual correctness.
+    status = "partially_correct"
+
+    feedback = (
+        "This is an estimated rule-based evaluation. "
+        "Your answer has been assessed using its length, "
+        "structure and keyword relevance. "
+        "Technical correctness has not been verified by AI."
+    )
+
+    strengths = (
+        f"You provided {word_count} words. "
+        "The system identified a meaningful response."
+    )
+
+    improvements = (
+        "Improve your answer by explaining the main concept, "
+        "adding accurate details and providing an example "
+        "where appropriate."
+    )
+
+    return {
+        "score": score,
+        "answer_status": status,
+        "feedback": feedback,
+        "strengths": strengths,
+        "improvements": improvements
+    }
+
+
+# ==========================================================
+# 5. AI EVALUATION PROMPT
 # ==========================================================
 
 def build_evaluation_prompt(
@@ -79,11 +281,8 @@ def build_evaluation_prompt(
     role_text = job_role if job_role else "General"
 
     prompt = f"""
-You are a fair, accurate and experienced professional
+You are a fair and accurate professional
 interview evaluator.
-
-Your task is to judge the candidate's actual understanding,
-not their ability to repeat textbook sentences.
 
 INTERVIEW CATEGORY: {category}
 JOB ROLE: {role_text}
@@ -94,104 +293,36 @@ QUESTION:
 CANDIDATE ANSWER:
 {answer}
 
+Evaluate the actual understanding of the candidate.
 
-IMPORTANT EVALUATION PRINCIPLES:
+Accept different wording when the meaning is correct.
 
-1. Understand the question and identify what it is asking.
+A short correct answer can receive high marks.
 
-2. Evaluate the actual meaning of the candidate's answer.
+Give partial marks for incomplete understanding.
 
-3. Accept different wording when the underlying meaning
-   is correct.
+Give low marks for factual errors or irrelevant answers.
 
-4. Do not expect every answer to contain all possible
-   features, examples or applications.
+Do not invent concepts that the candidate did not mention.
 
-5. A short answer can receive high marks if it correctly
-   answers the question.
+SCORING:
 
-6. Do not reduce marks just because an answer does not
-   contain optional textbook details.
-
-7. Give partial marks when the candidate understands
-   some important concepts but misses essential points.
-
-8. Give low marks for factual errors, contradictions
-   or misunderstanding.
-
-9. Do not reward unrelated words simply because they
-   appear similar to the question.
-
-10. Never invent concepts that the candidate did not mention.
-
-11. For HR answers, evaluate relevance, honesty,
-    communication and whether the question is answered.
-
-12. Distinguish between a completely wrong answer and
-    a correct but incomplete answer.
-
-EXAMPLE CALIBRATION:
-
-Question: What is Python?
-
-Answer: Python is a programming language used to develop
-software and automate tasks.
-
-This is a correct basic definition.
-It should receive a GOOD score, approximately 21-23.
-Do not call it partially correct merely because it
-does not list every Python feature.
-
-Answer: Python is a high-level programming language.
-It is easy to learn and used in web development,
-data analysis and artificial intelligence.
-
-This is also a correct answer.
-It should receive approximately 22-24.
-
-Answer: Python is a snake.
-
-This is incorrect in the programming context.
-It should receive 0-3.
-
-Answer: because because because because
-
-This is meaningless and should receive zero.
-
-IMPORTANT:
-These examples are calibration examples only.
-Do not use them as fixed answers for other questions.
-Evaluate every question according to its own subject.
-
-SCORING RUBRIC:
-
-0       = Blank, meaningless or completely irrelevant.
-1-4     = Incorrect or almost no understanding.
-5-9     = Very weak understanding with major mistakes.
-10-14   = Partially correct with important missing concepts.
-15-17   = Mostly correct but has meaningful gaps.
-18-21   = Correct answer with good understanding.
-22-23   = Very good and clear answer.
-24-25   = Excellent, accurate and complete answer.
-
-SCORE CONSISTENCY:
-
-- Correct basic definitions should not automatically
-  be marked as partially correct.
-- Missing optional details should not cause a large
-  deduction.
-- Incorrect answers must not receive high marks.
-- Feedback must explain the actual reason for the score.
-- Do not contradict your answer_status and score.
+0-4: Incorrect or meaningless.
+5-9: Very weak.
+10-14: Partially correct.
+15-17: Mostly correct with gaps.
+18-21: Correct with good understanding.
+22-23: Very good.
+24-25: Excellent.
 
 Return ONLY valid JSON:
 
 {{
     "score": 0,
     "answer_status": "correct",
-    "feedback": "Clear explanation of the evaluation.",
-    "strengths": "Correct points in the answer.",
-    "improvements": "Useful suggestions for improvement."
+    "feedback": "Evaluation explanation.",
+    "strengths": "Correct points.",
+    "improvements": "Suggestions."
 }}
 
 answer_status must be exactly one of:
@@ -202,14 +333,14 @@ incorrect
 irrelevant
 
 Do not include Markdown.
-Do not include any text outside JSON.
+Do not include text outside JSON.
 """
 
     return prompt
 
 
 # ==========================================================
-# 4. CALL LOCAL OLLAMA AI
+# 6. CALL LOCAL OLLAMA
 # ==========================================================
 
 def call_ollama(prompt):
@@ -282,7 +413,7 @@ def call_ollama(prompt):
 
 
 # ==========================================================
-# 5. PARSE AND VALIDATE AI RESPONSE
+# 7. PARSE AND VALIDATE AI RESPONSE
 # ==========================================================
 
 def parse_ai_response(ai_response):
@@ -302,7 +433,7 @@ def parse_ai_response(ai_response):
         if not match:
 
             raise RuntimeError(
-                "AI returned an invalid JSON response."
+                "AI returned invalid JSON."
             )
 
         result = json.loads(match.group(0))
@@ -325,27 +456,13 @@ def parse_ai_response(ai_response):
 
     except (TypeError, ValueError):
 
-        raise RuntimeError(
-            "Invalid numerical score."
-        )
+        raise RuntimeError("Invalid numerical score.")
 
     if not 0 <= score <= MAX_MARKS:
 
         raise RuntimeError(
             "Score outside allowed range."
         )
-
-    feedback = clean_text(
-        result.get("feedback", "")
-    )
-
-    strengths = clean_text(
-        result.get("strengths", "")
-    )
-
-    improvements = clean_text(
-        result.get("improvements", "")
-    )
 
     status = clean_text(
         result.get("answer_status", "")
@@ -361,57 +478,44 @@ def parse_ai_response(ai_response):
     if status not in allowed_statuses:
 
         raise RuntimeError(
-            "AI returned an invalid answer status."
+            "AI returned invalid answer status."
         )
 
-    # ------------------------------------------------------
-    # SCORE AND STATUS CONSISTENCY
-    # ------------------------------------------------------
-
     if status == "incorrect":
-
         score = min(score, 4)
 
     elif status == "irrelevant":
-
         score = 0
 
     elif status == "partially_correct":
-
         score = min(score, 17)
 
     elif status == "correct":
-
         score = max(score, 18)
 
-    if not feedback:
+    feedback = clean_text(
+        result.get("feedback", "")
+    )
 
-        feedback = "Answer evaluated by AI."
+    strengths = clean_text(
+        result.get("strengths", "")
+    )
 
-    if not strengths:
-
-        strengths = "No specific strengths identified."
-
-    if not improvements:
-
-        improvements = "Try to explain the answer more clearly."
+    improvements = clean_text(
+        result.get("improvements", "")
+    )
 
     return {
-
         "score": round(score),
-
         "answer_status": status,
-
-        "feedback": feedback,
-
-        "strengths": strengths,
-
-        "improvements": improvements
+        "feedback": feedback or "Answer evaluated by AI.",
+        "strengths": strengths or "No specific strengths identified.",
+        "improvements": improvements or "Try to explain more clearly."
     }
 
 
 # ==========================================================
-# 6. EVALUATE ONE ANSWER
+# 8. EVALUATE ONE ANSWER
 # ==========================================================
 
 def evaluate_answer(
@@ -430,21 +534,27 @@ def evaluate_answer(
             "Interview question is missing."
         )
 
+    mode = get_evaluation_mode()
+
+    if mode == "basic":
+
+        return evaluate_basic_answer(
+            question=question,
+            answer=answer,
+            category=category,
+            job_role=job_role
+        )
+
     if is_meaningless_answer(answer):
 
         return {
-
             "score": 0,
-
             "answer_status": "irrelevant",
-
             "feedback": (
                 "Invalid or incomplete answer. "
                 "Please provide a meaningful explanation."
             ),
-
             "strengths": "",
-
             "improvements": (
                 "Read the question carefully and provide "
                 "a relevant answer."
@@ -460,13 +570,11 @@ def evaluate_answer(
 
     ai_response = call_ollama(prompt)
 
-    evaluation = parse_ai_response(ai_response)
-
-    return evaluation
+    return parse_ai_response(ai_response)
 
 
 # ==========================================================
-# 7. TECHNICAL ANSWER EVALUATION
+# 9. TECHNICAL ANSWER EVALUATION
 # ==========================================================
 
 def evaluate_technical_answer(
@@ -484,7 +592,7 @@ def evaluate_technical_answer(
 
 
 # ==========================================================
-# 8. HR ANSWER EVALUATION
+# 10. HR ANSWER EVALUATION
 # ==========================================================
 
 def evaluate_hr_answer(
@@ -502,7 +610,7 @@ def evaluate_hr_answer(
 
 
 # ==========================================================
-# 9. COMPLETE INTERVIEW EVALUATION
+# 11. COMPLETE INTERVIEW EVALUATION
 # ==========================================================
 
 def evaluate_interview(
@@ -545,17 +653,11 @@ def evaluate_interview(
         feedback_item = {
 
             "question": question,
-
             "answer": answer,
-
             "score": score,
-
             "answer_status": evaluation["answer_status"],
-
             "feedback": evaluation["feedback"],
-
             "strengths": evaluation["strengths"],
-
             "improvements": evaluation["improvements"]
         }
 
@@ -564,8 +666,8 @@ def evaluate_interview(
         results.append({
 
             "question_number": index,
-
             **feedback_item
+
         })
 
     maximum_score = len(questions) * MAX_MARKS
@@ -579,59 +681,50 @@ def evaluate_interview(
     return {
 
         "results": results,
-
         "individual_scores": individual_scores,
-
         "feedback": feedback_list,
-
         "total_score": total_score,
-
         "maximum_score": maximum_score,
-
         "percentage": round(percentage, 2)
+
     }
 
 
 # ==========================================================
-# 10. LOCAL TESTING
+# 12. LOCAL TESTING
 # ==========================================================
 
 if __name__ == "__main__":
 
     print("\nINTERVIEW EVALUATOR TESTING")
-
     print("=" * 60)
+
+    print("Evaluation mode:", get_evaluation_mode())
 
     test_cases = [
 
         (
             "What is Python?",
-            "Python is a programming language used to "
-            "develop software and automate tasks."
+            "Python is a programming language used "
+            "to develop software and automate tasks."
         ),
 
         (
-            "What is Python?",
-            "Python is a high-level programming language. "
-            "It is easy to learn and used in web development, "
-            "data analysis and artificial intelligence."
-        ),
-
-        (
-            "What is Python?",
-            "Python is a snake."
+            "What is list comprehension?",
+            "List comprehension is a concise way to "
+            "create lists using an expression and iteration."
         ),
 
         (
             "What is Python?",
             "because because because because"
         )
+
     ]
 
     for question, answer in test_cases:
 
         print("\nQuestion:", question)
-
         print("Answer:", answer)
 
         try:
@@ -655,16 +748,6 @@ if __name__ == "__main__":
             print(
                 "Feedback:",
                 evaluation["feedback"]
-            )
-
-            print(
-                "Strengths:",
-                evaluation["strengths"]
-            )
-
-            print(
-                "Improvements:",
-                evaluation["improvements"]
             )
 
         except Exception as error:
